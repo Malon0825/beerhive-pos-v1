@@ -130,29 +130,65 @@ export async function POST(request: NextRequest) {
     });
 
     // Auto-confirm POS orders (ones with payment_method = immediate payment)
-    // This ensures kitchen routing happens immediately for paid orders
+    // so they reach the kitchen. The customer is paying now, so a failed
+    // confirmation must fail the request instead of reporting success.
     if (body.payment_method) {
-      console.log('🔍 [POST /api/orders] Payment method detected - auto-confirming order for kitchen routing...');
       const { OrderService } = await import('@/core/services/orders/OrderService');
-      
+
       try {
-        await OrderService.confirmOrder(order.id, cashierId!);
-        console.log('✅ [POST /api/orders] Order auto-confirmed and routed to kitchen');
+        const { order: confirmedOrder, kitchenRouted } = await OrderService.confirmOrder(order.id, cashierId!);
+
+        return NextResponse.json({
+          success: true,
+          data: confirmedOrder,
+          kitchen_routed: kitchenRouted,
+          message: kitchenRouted
+            ? 'Order created and sent to kitchen'
+            : 'Order created, but it could not be sent to the kitchen. Tell the kitchen/bar directly.',
+        }, { status: 201 });
       } catch (confirmError) {
-        // Log error but don't fail the order creation (order is already created)
-        console.error('⚠️ [POST /api/orders] Auto-confirm failed (non-fatal):', confirmError);
-        console.warn('⚠️ [POST /api/orders] Order created but not sent to kitchen - may need manual confirmation');
+        console.error('[POST /api/orders] Auto-confirm failed:', confirmError);
+
+        // The confirm transaction may have committed before a later step
+        // failed (e.g. reloading the order). Only undo orders that were not
+        // confirmed; a confirmed order already has its stock deducted.
+        const current = await OrderRepository.getById(order.id).catch(() => null);
+        if (current?.status === 'confirmed') {
+          return NextResponse.json({
+            success: true,
+            data: current,
+            kitchen_routed: false,
+            message: 'Order created, but it could not be sent to the kitchen. Tell the kitchen/bar directly.',
+          }, { status: 201 });
+        }
+
+        // Not confirmed: nothing was deducted. Void the order so it does not
+        // linger as an unpaid pending order, and free its table.
+        try {
+          await OrderRepository.void(
+            order.id,
+            cashierId!,
+            `Auto-confirm failed: ${confirmError instanceof Error ? confirmError.message : 'unknown error'}`
+          );
+          if (order.table_id && !order.session_id) {
+            const { TableRepository } = await import('@/data/repositories/TableRepository');
+            await TableRepository.releaseTable(order.table_id);
+          }
+        } catch (voidError) {
+          console.error('[POST /api/orders] Failed to void unconfirmed order:', voidError);
+        }
+
+        if (confirmError instanceof AppError) {
+          return NextResponse.json(
+            { success: false, error: confirmError.message },
+            { status: confirmError.statusCode }
+          );
+        }
+        return NextResponse.json(
+          { success: false, error: 'Order could not be sent to the kitchen. Payment was not completed.' },
+          { status: 500 }
+        );
       }
-      
-      // Reload order to get updated status
-      const { OrderRepository } = await import('@/data/repositories/OrderRepository');
-      const updatedOrder = await OrderRepository.getById(order.id);
-      
-      return NextResponse.json({
-        success: true,
-        data: updatedOrder || order,
-        message: 'Order created and sent to kitchen',
-      }, { status: 201 });
     }
 
     return NextResponse.json({

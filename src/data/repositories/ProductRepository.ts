@@ -45,6 +45,20 @@ export class ProductRepository {
   /**
    * Get product by ID
    */
+  static async getByIds(ids: string[]): Promise<Product[]> {
+    if (ids.length === 0) return [];
+    const { data, error } = await supabaseAdmin
+      .from('products')
+      .select(`
+        *,
+        category:product_categories(id, name, color_code, default_destination)
+      `)
+      .in('id', [...new Set(ids)]);
+
+    if (error) throw new AppError(error.message, 500);
+    return (data || []) as Product[];
+  }
+
   static async getById(id: string): Promise<Product | null> {
     try {
       const { data, error } = await supabaseAdmin

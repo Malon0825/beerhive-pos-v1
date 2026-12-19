@@ -3,6 +3,35 @@ import { supabaseAdmin } from '../supabase/server-client';
 import { Package, PackageItem, CreatePackageInput, UpdatePackageInput } from '@/models/entities/Package';
 import { AppError } from '@/lib/errors/AppError';
 
+/** Package with its items and their products (used by getById/getByIds). */
+const PACKAGE_WITH_ITEMS_SELECT = `
+    *,
+    items:package_items(
+      id,
+      product_id,
+      quantity,
+      is_choice_item,
+      choice_group,
+      display_order,
+      created_at,
+      product:products(
+        id,
+        name,
+        sku,
+        base_price,
+        vip_price,
+        current_stock,
+        image_url,
+        unit_of_measure,
+        category:product_categories(
+          id,
+          name,
+          default_destination
+        )
+      )
+    )
+`;
+
 /**
  * PackageRepository
  * Handles all database operations for packages and package items
@@ -61,6 +90,20 @@ export class PackageRepository {
   }
 
   /**
+   * Get several packages by ID with their items in one query
+   */
+  static async getByIds(ids: string[]): Promise<Array<Package & { items?: any[] }>> {
+    if (ids.length === 0) return [];
+    const { data, error } = await supabaseAdmin
+      .from('packages')
+      .select(PACKAGE_WITH_ITEMS_SELECT)
+      .in('id', [...new Set(ids)]);
+
+    if (error) throw new AppError(error.message, 500);
+    return (data || []) as unknown as Array<Package & { items?: any[] }>;
+  }
+
+  /**
    * Get package by ID with all related items
    * Includes product category information for kitchen routing
    */
@@ -68,33 +111,7 @@ export class PackageRepository {
     try {
       const { data, error } = await supabaseAdmin
         .from('packages')
-        .select(`
-          *,
-          items:package_items(
-            id,
-            product_id,
-            quantity,
-            is_choice_item,
-            choice_group,
-            display_order,
-            created_at,
-            product:products(
-              id,
-              name,
-              sku,
-              base_price,
-              vip_price,
-              current_stock,
-              image_url,
-              unit_of_measure,
-              category:product_categories(
-                id,
-                name,
-                default_destination
-              )
-            )
-          )
-        `)
+        .select(PACKAGE_WITH_ITEMS_SELECT)
         .eq('id', id)
         .single();
 

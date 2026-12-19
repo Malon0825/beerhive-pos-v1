@@ -324,6 +324,10 @@ export function PaymentPanel({
       // Receipts are automatically printed upon completion
       if (mode === 'pos') {
         const orderId = result.data.id;
+        if (result.kitchen_routed === false) {
+          // Paid and confirmed, but no kitchen/bar ticket was created
+          window.alert(result.message || 'Order was paid but could not be sent to the kitchen. Tell the kitchen/bar directly.');
+        }
         onPaymentComplete(orderId);
       } else {
         // Close-tab mode: pass sessionId and result data for receipt printing

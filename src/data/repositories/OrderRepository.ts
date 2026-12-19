@@ -186,6 +186,56 @@ export class OrderRepository {
   }
 
   /**
+   * Confirm an order in one database transaction (confirm_order_atomic):
+   * validates and deducts stock for products and package components, logs
+   * inventory movements and sets status to confirmed. Calling it again for a
+   * confirmed order changes nothing and returns already_confirmed = true.
+   */
+  static async confirmAtomically(
+    orderId: string,
+    performedBy?: string | null
+  ): Promise<{
+    success: boolean;
+    already_confirmed: boolean;
+    order_id: string;
+    status: string;
+    stock_products_adjusted: number;
+  }> {
+    const { data, error } = await supabaseAdmin.rpc('confirm_order_atomic', {
+      p_order_id: orderId,
+      p_performed_by: performedBy || null,
+    });
+
+    if (error) {
+      console.error('Atomic order confirm error:', error);
+
+      if (error.code === 'PGRST202' || error.message?.includes('confirm_order_atomic')) {
+        throw new AppError(
+          'Atomic order confirmation is not installed. Apply the latest Supabase migration before confirming orders.',
+          503
+        );
+      }
+
+      const message = error.message || 'Failed to confirm order';
+      if (message.includes('Order not found')) {
+        throw new AppError('Order not found', 404);
+      }
+      if (
+        message.includes('Insufficient stock') ||
+        message.includes('Cannot confirm order') ||
+        message.includes('Product not found') ||
+        message.includes('Valid user ID required')
+      ) {
+        throw new AppError(message, 400);
+      }
+
+      throw new AppError('Failed to confirm order', 500);
+    }
+
+    return data as any;
+  }
+
+  /**
    * Update order status
    * Automatically releases table only when order is voided.
    * IMPORTANT: Do NOT auto-release on COMPLETED; FOH will release manually via Tables UI.

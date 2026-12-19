@@ -15,7 +15,8 @@ export class PricingService {
   static async getProductPrice(
     product: Product,
     customer?: Customer | null,
-    quantity: number = 1
+    quantity: number = 1,
+    activeHappyHours?: any[]
   ): Promise<{
     unitPrice: number;
     total: number;
@@ -36,8 +37,11 @@ export class PricingService {
         isVIPPrice = true;
       }
 
-      // Check happy hour pricing (overrides VIP if lower)
-      const happyHourPrice = await this.checkHappyHourPrice(product.id);
+      // Check happy hour pricing (overrides VIP if lower). Callers pricing
+      // several items pass happy hours loaded once via getActiveHappyHourPricing.
+      const happyHourPrice = activeHappyHours
+        ? this.findHappyHourPrice(activeHappyHours, product.id)
+        : await this.checkHappyHourPrice(product.id);
       if (happyHourPrice !== null && happyHourPrice < unitPrice) {
         unitPrice = happyHourPrice;
         isHappyHourPrice = true;
@@ -65,10 +69,18 @@ export class PricingService {
    * Check if product has active happy hour pricing
    */
   private static async checkHappyHourPrice(productId: string): Promise<number | null> {
+    const happyHours = await this.getActiveHappyHourPricing();
+    return this.findHappyHourPrice(happyHours, productId);
+  }
+
+  /**
+   * Load the happy hours active right now, with their product prices.
+   * Returns an empty list on error (pricing falls back to normal prices).
+   */
+  static async getActiveHappyHourPricing(): Promise<any[]> {
     try {
       const now = new Date();
       const currentTime = now.toTimeString().split(' ')[0]; // HH:MM:SS
-      const currentDay = now.getDay() || 7; // 1-7 (Monday-Sunday)
       const currentDate = now.toISOString().split('T')[0];
 
       // Query active happy hours
@@ -87,9 +99,24 @@ export class PricingService {
         .or(`valid_from.is.null,valid_from.lte.${currentDate}`)
         .or(`valid_until.is.null,valid_until.gte.${currentDate}`);
 
-      if (error || !happyHours || happyHours.length === 0) {
-        return null;
+      if (error || !happyHours) {
+        return [];
       }
+
+      return happyHours;
+    } catch (error) {
+      console.error('Load active happy hours error:', error);
+      return []; // Fail gracefully
+    }
+  }
+
+  /**
+   * Find the happy hour price for a product among already-loaded happy hours.
+   * Same rules as before: the first matching happy hour for today decides.
+   */
+  static findHappyHourPrice(happyHours: any[], productId: string): number | null {
+    try {
+      const currentDay = new Date().getDay() || 7; // 1-7 (Monday-Sunday)
 
       // Check if any happy hour applies to this product and current day
       for (const happyHour of happyHours) {
