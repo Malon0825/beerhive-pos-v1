@@ -13,7 +13,8 @@
     "lint": "next lint",
     "type-check": "tsc --noEmit",
     "test:usage": "node --test scripts/test-netlify-usage.cjs scripts/test-netlify-build-ignore.cjs",
-    "test:kitchen": "node --test scripts/test-kitchen-board.cjs"
+    "test:kitchen": "node --test scripts/test-kitchen-board.cjs",
+    "test:auth": "node --test scripts/test-api-access.cjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.3.4",

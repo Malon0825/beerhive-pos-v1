@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/data/supabase/server-client';
+import { SESSION_COOKIE, createSessionToken, sessionCookieOptions } from '@/lib/auth/sessionToken';
 
 // Force dynamic rendering for this route
 export const dynamic = 'force-dynamic';
 
 /**
  * GET /api/auth/session
- * Get current user session
+ * Get current user session, and renew the signed session cookie from the
+ * caller's Supabase login
  */
 export async function GET(request: NextRequest) {
   try {
@@ -53,6 +55,17 @@ export async function GET(request: NextRequest) {
     // Type assertion to ensure fields are recognized
     const userData = userDataRaw as any;
 
+    // A deactivated account must not be able to renew its session
+    if (!userData.is_active) {
+      const denied = NextResponse.json({
+        success: false,
+        data: null,
+        message: 'Your account has been deactivated. Please contact an administrator.',
+      }, { status: 403 });
+      denied.cookies.delete(SESSION_COOKIE);
+      return denied;
+    }
+
     // Ensure roles array exists (backward compatibility)
     // If database has roles array, use it; otherwise convert single role to array
     const userRoles = userData.roles && Array.isArray(userData.roles) && userData.roles.length > 0
@@ -62,7 +75,7 @@ export async function GET(request: NextRequest) {
     // Ensure role (singular) matches first role in array
     const primaryRole = userRoles[0];
 
-    return NextResponse.json({
+    const response = NextResponse.json({
       success: true,
       data: {
         id: userData.id,
@@ -74,6 +87,12 @@ export async function GET(request: NextRequest) {
         is_active: userData.is_active,
       },
     });
+    response.cookies.set(
+      SESSION_COOKIE,
+      await createSessionToken(userData.id, userRoles),
+      sessionCookieOptions()
+    );
+    return response;
   } catch (error) {
     console.error('GET /api/auth/session error:', error);
 

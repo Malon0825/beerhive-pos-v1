@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { supabaseAdmin } from '@/data/supabase/server-client';
 import { AppError } from '@/lib/errors/AppError';
 import { UserRole } from '@/models/enums/UserRole';
+import { SESSION_COOKIE, verifySessionToken } from '@/lib/auth/sessionToken';
 
 export interface AuthenticatedUser {
   id: string;
@@ -17,18 +18,19 @@ export interface AuthenticatedUser {
  * Supports both Bearer token (Authorization header) and cookie-based authentication
  * @param request - Next.js request object
  * @returns Authenticated user or null if not authenticated
+ * @throws AppError 403 if the account has been deactivated
  */
 export async function getAuthenticatedUser(request: NextRequest): Promise<AuthenticatedUser | null> {
   try {
     let userId: string | null = null;
 
     // Method 1: Try cookie-based authentication (primary method for web UI)
-    const userIdCookie = request.cookies.get('user-id')?.value;
+    const session = await verifySessionToken(request.cookies.get(SESSION_COOKIE)?.value);
     const authTokenCookie = request.cookies.get('auth-token')?.value;
     
-    if (userIdCookie) {
-      // Direct user ID from cookie (set during login)
-      userId = userIdCookie;
+    if (session) {
+      // User ID from the signed session cookie (set during login)
+      userId = session.userId;
     } else if (authTokenCookie) {
       // Verify auth token with Supabase
       const { data: { user: authUser }, error } = await supabaseAdmin.auth.getUser(authTokenCookie);
@@ -72,6 +74,8 @@ export async function getAuthenticatedUser(request: NextRequest): Promise<Authen
 
     return user as AuthenticatedUser;
   } catch (error) {
+    // A deactivated account is refused, not treated as "nobody signed in"
+    if (error instanceof AppError) throw error;
     console.error('Authentication error:', error);
     return null;
   }

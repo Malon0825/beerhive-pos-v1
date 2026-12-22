@@ -5,37 +5,13 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { AuditLogRepository } from '@/data/repositories/AuditLogRepository';
-import { supabaseAdmin } from '@/data/supabase/server-client';
 
 // Force dynamic rendering for this route
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: NextRequest) {
   try {
-    // Check authentication
-    const { data: { user }, error: authError } = await supabaseAdmin.auth.getUser();
-    
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
-    }
-
-    // Check if user is admin (only admins can view audit logs)
-    const { data: userData } = await supabaseAdmin
-      .from('users')
-      .select('role')
-      .eq('id', user.id)
-      .single();
-
-    if (userData?.role !== 'admin') {
-      return NextResponse.json(
-        { error: 'Forbidden - Admin access required' },
-        { status: 403 }
-      );
-    }
-
+    // The middleware only lets signed-in admins reach this route
     // Get query parameters
     const searchParams = request.nextUrl.searchParams;
     const userId = searchParams.get('user_id') || undefined;

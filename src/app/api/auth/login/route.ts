@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/data/supabase/server-client';
 import { createClient } from '@supabase/supabase-js';
 import { AppError } from '@/lib/errors/AppError';
+import { SESSION_COOKIE, createSessionToken, sessionCookieOptions } from '@/lib/auth/sessionToken';
 
 /**
  * POST /api/auth/login
@@ -161,8 +162,12 @@ export async function POST(request: NextRequest) {
       // Store roles as JSON array string for middleware
       response.cookies.set('user-roles', JSON.stringify(userRoles), cookieOptions);
       
-      // Store user ID for quick reference (helps with debugging)
-      response.cookies.set('user-id', userData.id, cookieOptions);
+      // Signed session that every API call is checked against
+      response.cookies.set(
+        SESSION_COOKIE,
+        await createSessionToken(userData.id, userRoles),
+        sessionCookieOptions()
+      );
       
       console.log('[AUTH] Cookies set successfully for user:', userData.id);
     }

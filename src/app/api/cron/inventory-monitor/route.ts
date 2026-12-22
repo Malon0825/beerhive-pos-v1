@@ -23,25 +23,23 @@ import { InventoryMonitorJob } from '@/core/services/jobs/InventoryMonitorJob';
  */
 export async function GET(request: NextRequest) {
   try {
-    // Optional: Verify cron secret for security
+    // Verify the cron secret. Without one configured the job stays closed.
     const authHeader = request.headers.get('authorization');
     const expectedToken = process.env.CRON_SECRET;
     
-    if (expectedToken) {
-      const token = authHeader?.replace('Bearer ', '') || request.nextUrl.searchParams.get('token');
-      
-      if (token !== expectedToken) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: {
-              code: 'UNAUTHORIZED',
-              message: 'Invalid cron token'
-            }
-          },
-          { status: 401 }
-        );
-      }
+    const token = authHeader?.replace('Bearer ', '') || request.nextUrl.searchParams.get('token');
+
+    if (!expectedToken || token !== expectedToken) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: {
+            code: 'UNAUTHORIZED',
+            message: 'Invalid cron token'
+          }
+        },
+        { status: 401 }
+      );
     }
 
     // Run the inventory monitor job
