@@ -34,13 +34,22 @@ export async function PATCH(
       console.log(`⚠️  [PATCH /api/orders/${orderId}/confirm] Using default POS user: ${defaultUser.username}`);
     }
 
-    // Confirm order (this will check stock availability and deduct stock)
-    const confirmedOrder = await OrderService.confirmOrder(orderId, userId);
+    // Confirm order atomically (validates and deducts stock in one transaction)
+    const { order, kitchenRouted, alreadyConfirmed } = await OrderService.confirmOrder(orderId, userId);
+
+    let message = 'Order confirmed and sent to kitchen. Stock has been reserved.';
+    if (alreadyConfirmed) {
+      message = 'Order was already confirmed.';
+    } else if (!kitchenRouted) {
+      message = 'Order confirmed, but it could not be sent to the kitchen. Tell the kitchen/bar directly.';
+    }
 
     return NextResponse.json({
       success: true,
-      data: confirmedOrder,
-      message: 'Order confirmed and sent to kitchen. Stock has been reserved.',
+      data: order,
+      kitchen_routed: kitchenRouted,
+      already_confirmed: alreadyConfirmed,
+      message,
     });
   } catch (error) {
     console.error('Confirm order error:', error);

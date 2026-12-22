@@ -64,59 +64,77 @@ export class StockValidationService {
         throw new AppError(`Product not found: ${productId}`, 404);
       }
 
-      if (!product.is_active) {
-        return {
-          available: false,
-          currentStock: product.current_stock ?? 0,
-          productName: product.name,
-          categoryName: (product.category as any)?.name || '',
-          isDrink: false,
-          message: 'Product is not active',
-        };
-      }
-
-      const currentStock = product.current_stock ?? 0;
-      const categoryName = (product.category as any)?.name || '';
-      const isDrink = this.isDrinkProduct(categoryName);
-
-      // For drinks, stock must be sufficient
-      if (isDrink) {
-        if (currentStock <= 0) {
-          return {
-            available: false,
-            currentStock,
-            productName: product.name,
-            categoryName,
-            isDrink: true,
-            message: 'Product is out of stock',
-          };
-        }
-
-        if (currentStock < requestedQuantity) {
-          return {
-            available: false,
-            currentStock,
-            productName: product.name,
-            categoryName,
-            isDrink: true,
-            message: `Insufficient stock. Available: ${currentStock}, Requested: ${requestedQuantity}`,
-          };
-        }
-      }
-
-      // For food items, always available (kitchen confirms)
-      return {
-        available: true,
-        currentStock,
-        productName: product.name,
-        categoryName,
-        isDrink,
-        message: currentStock <= 0 ? 'Low stock - kitchen confirmation required' : undefined,
-      };
+      return this.evaluateProductStock(product, requestedQuantity);
     } catch (error) {
       console.error('Check product stock error:', error);
       throw error instanceof AppError ? error : new AppError('Failed to check stock', 500);
     }
+  }
+
+  /**
+   * Decide availability for an already-loaded product (shared by single and
+   * batch checks). Drinks need enough stock; food is always available.
+   */
+  private static evaluateProductStock(
+    product: any,
+    requestedQuantity: number
+  ): {
+    available: boolean;
+    currentStock: number;
+    productName: string;
+    categoryName: string;
+    isDrink: boolean;
+    message?: string;
+  } {
+    if (!product.is_active) {
+      return {
+        available: false,
+        currentStock: product.current_stock ?? 0,
+        productName: product.name,
+        categoryName: (product.category as any)?.name || '',
+        isDrink: false,
+        message: 'Product is not active',
+      };
+    }
+
+    const currentStock = product.current_stock ?? 0;
+    const categoryName = (product.category as any)?.name || '';
+    const isDrink = this.isDrinkProduct(categoryName);
+
+    // For drinks, stock must be sufficient
+    if (isDrink) {
+      if (currentStock <= 0) {
+        return {
+          available: false,
+          currentStock,
+          productName: product.name,
+          categoryName,
+          isDrink: true,
+          message: 'Product is out of stock',
+        };
+      }
+
+      if (currentStock < requestedQuantity) {
+        return {
+          available: false,
+          currentStock,
+          productName: product.name,
+          categoryName,
+          isDrink: true,
+          message: `Insufficient stock. Available: ${currentStock}, Requested: ${requestedQuantity}`,
+        };
+      }
+    }
+
+    // For food items, always available (kitchen confirms)
+    return {
+      available: true,
+      currentStock,
+      productName: product.name,
+      categoryName,
+      isDrink,
+      message: currentStock <= 0 ? 'Low stock - kitchen confirmation required' : undefined,
+    };
   }
 
   /**
@@ -170,24 +188,49 @@ export class StockValidationService {
       productQuantities.set(item.product_id, existing + item.quantity);
     }
 
-    // Check stock for each unique product
-    for (const [productId, totalQuantity] of productQuantities.entries()) {
-      const stockCheck = await this.checkProductStock(productId, totalQuantity);
+    // Check stock for all unique products with one query
+    const productIds = [...productQuantities.keys()];
+    if (productIds.length > 0) {
+      const { data: products, error } = await supabaseAdmin
+        .from('products')
+        .select(`
+          id,
+          name,
+          current_stock,
+          is_active,
+          category:product_categories(name)
+        `)
+        .in('id', productIds);
 
-      if (!stockCheck.available) {
-        unavailableItems.push({
-          productId,
-          productName: stockCheck.productName,
-          requested: totalQuantity,
-          available: stockCheck.currentStock,
-          message: stockCheck.message || 'Not available',
-        });
-      } else if (stockCheck.message) {
-        warnings.push({
-          productId,
-          productName: stockCheck.productName,
-          message: stockCheck.message,
-        });
+      if (error) {
+        throw new AppError('Failed to check stock', 500);
+      }
+
+      const productsById = new Map((products || []).map((product: any) => [product.id, product]));
+
+      for (const [productId, totalQuantity] of productQuantities.entries()) {
+        const product = productsById.get(productId);
+        if (!product) {
+          throw new AppError(`Product not found: ${productId}`, 404);
+        }
+
+        const stockCheck = this.evaluateProductStock(product, totalQuantity);
+
+        if (!stockCheck.available) {
+          unavailableItems.push({
+            productId,
+            productName: stockCheck.productName,
+            requested: totalQuantity,
+            available: stockCheck.currentStock,
+            message: stockCheck.message || 'Not available',
+          });
+        } else if (stockCheck.message) {
+          warnings.push({
+            productId,
+            productName: stockCheck.productName,
+            message: stockCheck.message,
+          });
+        }
       }
     }
 

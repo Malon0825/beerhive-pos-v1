@@ -50,91 +50,61 @@ export class CreateOrder {
         throw new AppError(`Validation failed: ${validation.errors.join(', ')}`, 400);
       }
 
-      // Step 1.5: Validate stock availability for order items (only for products, not packages)
-      console.log('🔍 [CreateOrder] Validating stock availability for order items...');
-      
-      // Filter out packages - only validate stock for products
+      // Steps 1.5-4: the stock check, customer, table, products, packages and
+      // happy hours are independent reads. Load them in parallel, one query
+      // each, instead of several sequential queries per item.
+      // Stock is validated for products only; packages are checked on confirm.
       const productItems = dto.items.filter((item: any) => item.product_id && !item.package_id);
-      const packageItems = dto.items.filter((item: any) => item.package_id);
-      
-      if (packageItems.length > 0) {
-        console.log(`📦 [CreateOrder] Found ${packageItems.length} package(s) - skipping stock validation for packages`);
-      }
-      
-      if (productItems.length > 0) {
-        const stockValidation = await StockValidationService.validateOrderStock(
-          productItems.map((item: any) => ({
-            product_id: item.product_id,
-            quantity: item.quantity,
-            item_name: item.name || undefined,
-          }))
+      const productIds = productItems.map((item: any) => item.product_id);
+      const packageIds = dto.items
+        .filter((item: any) => item.package_id)
+        .map((item: any) => item.package_id);
+
+      const [stockValidation, customer, table, products, packages, happyHours] = await Promise.all([
+        productItems.length > 0
+          ? StockValidationService.validateOrderStock(
+              productItems.map((item: any) => ({
+                product_id: item.product_id,
+                quantity: item.quantity,
+                item_name: item.name || undefined,
+              }))
+            )
+          : Promise.resolve(null),
+        this.loadCustomer(dto.customer_id),
+        this.loadTable(dto.table_id),
+        ProductRepository.getByIds(productIds),
+        PackageRepository.getByIds(packageIds),
+        productIds.length > 0 ? PricingService.getActiveHappyHourPricing() : Promise.resolve([]),
+      ]);
+
+      // Block order creation if stock validation fails (drinks without stock)
+      if (stockValidation && !stockValidation.valid) {
+        const unavailableList = stockValidation.unavailableItems
+          .map(item => `${item.productName} (requested: ${item.requested}, available: ${item.available})`)
+          .join(', ');
+
+        console.error('❌ [CreateOrder] Insufficient stock for items:', unavailableList);
+        throw new AppError(
+          `Insufficient stock: ${unavailableList}`,
+          400
         );
-
-        // Log warnings for low stock items (non-blocking)
-        if (stockValidation.warnings.length > 0) {
-          console.warn('⚠️  [CreateOrder] Stock warnings:', stockValidation.warnings);
-        }
-
-        // Block order creation if stock validation fails (drinks without stock)
-        if (!stockValidation.valid) {
-          const unavailableList = stockValidation.unavailableItems
-            .map(item => `${item.productName} (requested: ${item.requested}, available: ${item.available})`)
-            .join(', ');
-          
-          console.error('❌ [CreateOrder] Insufficient stock for items:', unavailableList);
-          throw new AppError(
-            `Insufficient stock: ${unavailableList}`,
-            400
-          );
-        }
       }
 
-      console.log('✅ [CreateOrder] Stock validation passed');
-
-      // Step 2: Get customer if provided (customer is optional for orders)
-      let customer = null;
-      if (dto.customer_id) {
-        try {
-          customer = await CustomerRepository.getById(dto.customer_id);
-          if (!customer) {
-            // Customer not found - log warning but continue without customer
-            console.warn(`Customer ${dto.customer_id} not found, creating order without customer`);
-            dto.customer_id = undefined; // Clear invalid customer ID
-          }
-        } catch (error) {
-          // Error fetching customer - log but continue
-          console.error('Error fetching customer:', error);
-          dto.customer_id = undefined;
-          customer = null;
-        }
+      // Customer and table are optional: an unknown ID is dropped, not an error
+      if (dto.customer_id && !customer) {
+        dto.customer_id = undefined;
+      }
+      if (dto.table_id && !table) {
+        dto.table_id = undefined;
       }
 
-      // Step 3: Validate table if provided (table is optional for orders)
-      if (dto.table_id) {
-        try {
-          // Use supabaseAdmin to bypass RLS when validating table
-          const { supabaseAdmin } = await import('@/data/supabase/server-client');
-          const table = await TableRepository.getById(dto.table_id, supabaseAdmin);
-          if (!table) {
-            // Table not found - log warning but continue without table
-            console.warn(`⚠️ [CreateOrder] Table ${dto.table_id} not found, creating order without table`);
-            dto.table_id = undefined; // Clear invalid table ID
-          } else {
-            console.log(`✅ [CreateOrder] Table validation passed:`, {
-              table_id: table.id,
-              table_number: table.table_number,
-              current_status: table.status
-            });
-          }
-        } catch (error) {
-          // Error fetching table - log but continue
-          console.error('❌ [CreateOrder] Error fetching table:', error);
-          dto.table_id = undefined;
-        }
-      }
-
-      // Step 4: Process order items with pricing
-      const processedItems = await this.processOrderItems(dto.items, customer);
+      const processedItems = await this.processOrderItems(
+        dto.items,
+        customer,
+        new Map(products.map((product: any) => [product.id, product])),
+        new Map(packages.map((pkg: any) => [pkg.id, pkg])),
+        happyHours
+      );
 
       // Step 5: Calculate order totals
       const calculations = this.calculateOrderTotals(
@@ -164,34 +134,19 @@ export class CreateOrder {
       // Step 7: Create order
       const order = await OrderRepository.create(orderData, processedItems);
 
-      // Step 8: Update table status to OCCUPIED if assigned
-      // Note: For session-based orders, table is already assigned to session
-      // Only assign table for standalone orders (without session)
-      if (dto.table_id && !dto.session_id) {
-        console.log(`🔍 [CreateOrder] Assigning table ${dto.table_id} to order ${order.id}...`);
-        try {
-          const updatedTable = await TableRepository.assignOrder(dto.table_id, order.id);
-          console.log(`✅ [CreateOrder] Table ${dto.table_id} marked as OCCUPIED for order ${order.id}`);
-          console.log(`🔍 [CreateOrder] Updated table status:`, {
-            table_id: updatedTable.id,
-            status: updatedTable.status,
-            current_order_id: updatedTable.current_order_id
-          });
-        } catch (tableError) {
-          // Log error but don't fail the order (order already created)
-          console.error('⚠️ [CreateOrder] Table assignment error (non-fatal):', tableError);
-          console.warn('⚠️ [CreateOrder] Order created successfully but table status not updated');
-        }
-      } else if (dto.session_id) {
-        console.log('ℹ️ [CreateOrder] Session-based order - table already assigned to session');
-      } else {
-        console.log('ℹ️ [CreateOrder] No table_id provided, skipping table assignment');
-      }
-
-      // Step 9: Update customer stats if customer exists
-      if (customer) {
-        await CustomerRepository.updateVisitInfo(customer.id, calculations.totalAmount);
-      }
+      // Steps 8-9: table assignment and customer stats are independent.
+      // Table assignment is only for standalone orders (sessions own their
+      // table) and is non-fatal; customer stats errors still fail as before.
+      await Promise.all([
+        dto.table_id && !dto.session_id
+          ? TableRepository.assignOrder(dto.table_id, order.id).catch((tableError) => {
+              console.error('⚠️ [CreateOrder] Table assignment error (non-fatal):', tableError);
+            })
+          : Promise.resolve(),
+        customer
+          ? CustomerRepository.updateVisitInfo(customer.id, calculations.totalAmount)
+          : Promise.resolve(),
+      ]);
 
       // Step 10: Return created order with details
       // Note: Kitchen routing happens when order is COMPLETED (payment received), not on creation
@@ -221,19 +176,53 @@ export class CreateOrder {
   }
 
   /**
-   * Process order items with pricing logic
-   * Handles both products and packages
+   * Load the order's customer, or null if not provided/not found/failed
+   * (customer is optional for orders).
    */
-  private static async processOrderItems(items: any[], customer: any) {
+  private static async loadCustomer(customerId?: string) {
+    if (!customerId) return null;
+    try {
+      return (await CustomerRepository.getById(customerId)) || null;
+    } catch (error) {
+      console.error('Error fetching customer:', error);
+      return null;
+    }
+  }
+
+  /**
+   * Load the order's table, or null if not provided/not found/failed
+   * (table is optional for orders).
+   */
+  private static async loadTable(tableId?: string) {
+    if (!tableId) return null;
+    try {
+      // Use supabaseAdmin to bypass RLS when validating table
+      const { supabaseAdmin } = await import('@/data/supabase/server-client');
+      return (await TableRepository.getById(tableId, supabaseAdmin)) || null;
+    } catch (error) {
+      console.error('❌ [CreateOrder] Error fetching table:', error);
+      return null;
+    }
+  }
+
+  /**
+   * Process order items with pricing logic
+   * Handles both products and packages, using products, packages and happy
+   * hours already loaded for the whole order (no queries per item).
+   */
+  private static async processOrderItems(
+    items: any[],
+    customer: any,
+    productsById: Map<string, any>,
+    packagesById: Map<string, any>,
+    happyHours: any[]
+  ) {
     const processedItems = [];
 
     for (const item of items) {
       // Check if this is a package or a product
       if (item.package_id) {
-        // Process package item
-        console.log(`📦 [CreateOrder] Processing package item: ${item.package_id}`);
-        
-        const pkg = await PackageRepository.getById(item.package_id);
+        const pkg = packagesById.get(item.package_id);
         if (!pkg) {
           throw new AppError(`Package ${item.package_id} not found`, 404);
         }
@@ -242,8 +231,7 @@ export class CreateOrder {
         const isVIP = customer && customer.tier && customer.tier !== 'regular';
         const unitPrice = isVIP && pkg.vip_price ? pkg.vip_price : pkg.base_price;
 
-        // Prepare package order item
-        const orderItem = {
+        processedItems.push({
           product_id: null,
           package_id: item.package_id,
           item_name: pkg.name,
@@ -259,33 +247,22 @@ export class CreateOrder {
           is_vip_price: isVIP && pkg.vip_price ? true : false,
           is_complimentary: item.is_complimentary || false,
           notes: item.notes || null,
-        };
-
-        console.log(`✅ [CreateOrder] Package item processed:`, {
-          name: orderItem.item_name,
-          unit_price: orderItem.unit_price,
-          is_vip_price: orderItem.is_vip_price
         });
-
-        processedItems.push(orderItem);
       } else if (item.product_id) {
-        // Process regular product item
-        console.log(`🍺 [CreateOrder] Processing product item: ${item.product_id}`);
-        
-        const product = await ProductRepository.getById(item.product_id);
+        const product = productsById.get(item.product_id);
         if (!product) {
           throw new AppError(`Product ${item.product_id} not found`, 404);
         }
 
-        // Get pricing
+        // Get pricing (happy hours were loaded once for the whole order)
         const pricing = await PricingService.getProductPrice(
           product,
           customer,
-          item.quantity
+          item.quantity,
+          happyHours
         );
 
-        // Prepare product order item
-        const orderItem = {
+        processedItems.push({
           product_id: item.product_id,
           package_id: null,
           item_name: product.name,
@@ -301,9 +278,7 @@ export class CreateOrder {
           is_vip_price: pricing.isVIPPrice,
           is_complimentary: item.is_complimentary || false,
           notes: item.notes || null,
-        };
-
-        processedItems.push(orderItem);
+        });
       } else {
         throw new AppError('Order item must have either product_id or package_id', 400);
       }

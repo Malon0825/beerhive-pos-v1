@@ -504,7 +504,13 @@ export default function SessionOrderFlow({ sessionId, onOrderConfirmed }: Sessio
       if (data.success) {
         // Show success message
         setSuccessMessage('Order confirmed and sent to kitchen!');
-        
+
+        if (data.kitchen_routed === false) {
+          // Confirmed and stock deducted, but no kitchen/bar ticket was created.
+          // A blocking alert so it is seen even if the screen navigates away.
+          window.alert(data.message || 'Order was confirmed but could not be sent to the kitchen. Tell the kitchen/bar directly.');
+        }
+
         // Reset stock tracker (stock is now saved to DB via order confirmation)
         // The reserved stock in memory becomes permanent
         console.log('✅ [SessionOrderFlow] Order confirmed, stock committed to DB');

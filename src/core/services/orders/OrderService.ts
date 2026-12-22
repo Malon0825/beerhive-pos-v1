@@ -2,7 +2,6 @@ import { OrderRepository } from '@/data/repositories/OrderRepository';
 import { Order } from '@/models/entities/Order';
 import { OrderStatus } from '@/models/enums/OrderStatus';
 import { KitchenRouting } from '@/core/services/kitchen/KitchenRouting';
-import { StockDeduction } from '@/core/services/inventory/StockDeduction';
 import { AppError } from '@/lib/errors/AppError';
 
 /**
@@ -11,133 +10,61 @@ import { AppError } from '@/lib/errors/AppError';
  */
 export class OrderService {
   /**
-   * Confirm order and send to kitchen/bartender
-   * This triggers food preparation WITHOUT requiring payment
-   * 
-   * IMPORTANT: Stock is deducted immediately when order is confirmed!
-   * This prevents overbooking across multiple tables/sessions.
-   * 
+   * Confirm order and send it to the kitchen/bartender.
+   *
+   * Stock is validated and deducted when the order is confirmed (not at
+   * payment), so a table cannot be sold stock another table already has.
+   *
    * Flow:
-   * 1. Validate order exists and is in draft status
-   * 2. Check stock availability for all items
-   * 3. Deduct stock immediately (reserves inventory)
-   * 4. Mark order as confirmed
-   * 5. Route order items to kitchen/bartender for preparation
-   * 6. Kitchen/bartender will receive real-time notifications
-   * 
+   * 1. confirm_order_atomic: in one database transaction, lock the order,
+   *    check stock for products and package components, deduct it, log the
+   *    movements and set status to confirmed. Any shortfall rejects the whole
+   *    confirmation and nothing is deducted.
+   * 2. Load the confirmed order with its items.
+   * 3. Route items to kitchen/bartender (skipped when the order was already
+   *    confirmed, so a double tap or retry never creates duplicate tickets).
+   *
    * @param orderId - Order ID to confirm
-   * @param userId - User ID for inventory audit trail (optional)
-   * @returns Confirmed order
+   * @param userId - User ID for the inventory audit trail (falls back to the order's cashier)
+   * @returns The confirmed order, whether kitchen routing succeeded, and
+   *          whether the order had already been confirmed by an earlier call
    */
-  static async confirmOrder(orderId: string, userId?: string): Promise<Order> {
+  static async confirmOrder(
+    orderId: string,
+    userId?: string
+  ): Promise<{ order: Order; kitchenRouted: boolean; alreadyConfirmed: boolean }> {
     try {
-      console.log(`🎯 [OrderService.confirmOrder] Confirming order ${orderId}`);
-      
-      // Step 1: Get order with items
+      const result = await OrderRepository.confirmAtomically(orderId, userId);
+
       const order = await OrderRepository.getById(orderId);
-      
       if (!order) {
         throw new AppError('Order not found', 404);
       }
 
-      if (order.status !== OrderStatus.DRAFT && order.status !== OrderStatus.PENDING) {
-        throw new AppError(`Cannot confirm order with status: ${order.status}`, 400);
+      if (result.already_confirmed) {
+        console.log(`[OrderService.confirmOrder] Order ${orderId} was already confirmed; nothing changed`);
+        return { order, kitchenRouted: true, alreadyConfirmed: true };
       }
 
-      console.log(`✅ [OrderService.confirmOrder] Order validated, ${order.order_items?.length || 0} items found`);
-
-      // Step 2: Check stock availability for all items
+      let kitchenRouted = true;
       if (order.order_items && order.order_items.length > 0) {
-        console.log(`🔍 [OrderService.confirmOrder] Checking stock availability for ${order.order_items.length} items...`);
-        
-        const itemsToCheck = order.order_items
-          .filter((item: any) => item.product_id) // Only check products, not packages
-          .map((item: any) => ({
-            product_id: item.product_id,
-            quantity: item.quantity,
-          }));
-
-        if (itemsToCheck.length > 0) {
-          const stockCheck = await StockDeduction.checkStockAvailability(itemsToCheck);
-          
-          if (!stockCheck.available) {
-            const insufficientDetails = stockCheck.insufficientItems
-              .map(item => `Product ${item.productId.substring(0, 8)}: requested ${item.requested}, available ${item.available}`)
-              .join('; ');
-            
-            throw new AppError(
-              `Insufficient stock to confirm order. ${insufficientDetails}`,
-              400
-            );
-          }
-          
-          console.log(`✅ [OrderService.confirmOrder] Stock availability confirmed`);
-        }
-      }
-
-      // Step 3: Deduct stock immediately (reserves inventory)
-      if (order.order_items && order.order_items.length > 0) {
-        const performedBy = userId || order.cashier_id || '';
-        
-        try {
-          const itemsToDeduct = order.order_items.map((item: any) => ({
-            product_id: item.product_id,
-            quantity: item.quantity,
-            item_name: item.item_name || 'Unknown',
-          }));
-
-          console.log(
-            `📦 [OrderService.confirmOrder] Deducting stock for ${order.order_items.length} items:`,
-            itemsToDeduct.map((i: any) => 
-              `${i.item_name} (${i.product_id ? 'Product: ' + i.product_id.substring(0, 8) + '...' : 'Package'}) x${i.quantity}`
-            ).join(', ')
-          );
-          
-          await StockDeduction.deductForOrder(
-            orderId,
-            order.order_items.map((item: any) => ({
-              product_id: item.product_id,
-              package_id: item.package_id,
-              quantity: item.quantity,
-            })),
-            performedBy
-          );
-          
-          console.log(`✅ [OrderService.confirmOrder] Stock deducted successfully (inventory reserved)`);
-        } catch (stockError) {
-          // If stock deduction fails, don't confirm the order
-          console.error('❌ [OrderService.confirmOrder] Stock deduction failed:', stockError);
-          throw new AppError(
-            `Cannot confirm order: Stock deduction failed. ${stockError instanceof Error ? stockError.message : 'Unknown error'}`,
-            400
-          );
-        }
-      }
-
-      // Step 4: Mark order as confirmed
-      const confirmedOrder = await OrderRepository.updateStatus(orderId, OrderStatus.CONFIRMED);
-      console.log(`✅ [OrderService.confirmOrder] Order marked as CONFIRMED`);
-
-      // Step 5: Route order items to kitchen/bartender
-      if (order.order_items && order.order_items.length > 0) {
-        console.log(`🍳 [OrderService.confirmOrder] Routing ${order.order_items.length} items to kitchen/bartender...`);
-        
         try {
           await KitchenRouting.routeOrder(orderId, order.order_items);
-          console.log(`✅ [OrderService.confirmOrder] Kitchen routing completed successfully`);
         } catch (routingError) {
-          // Log error but don't fail the order confirmation
-          console.error('⚠️  [OrderService.confirmOrder] Kitchen routing failed (non-fatal):', routingError);
-          console.warn('⚠️  [OrderService.confirmOrder] Order is confirmed but kitchen may not receive items');
+          // The order is confirmed and stock is deducted; report the routing
+          // failure to the caller so staff can tell the kitchen directly.
+          kitchenRouted = false;
+          console.error('[OrderService.confirmOrder] Kitchen routing failed:', routingError);
         }
-      } else {
-        console.warn('⚠️  [OrderService.confirmOrder] No order items to route');
       }
 
-      console.log(`🎉 [OrderService.confirmOrder] Order ${orderId} confirmed and sent to kitchen`);
-      return confirmedOrder;
+      console.log(`[OrderService.confirmOrder] Order ${orderId} confirmed`, {
+        stockProductsAdjusted: result.stock_products_adjusted,
+        kitchenRouted,
+      });
+      return { order, kitchenRouted, alreadyConfirmed: false };
     } catch (error) {
-      console.error('❌ [OrderService.confirmOrder] Error:', error);
+      console.error('[OrderService.confirmOrder] Error:', error);
       throw error instanceof AppError ? error : new AppError('Failed to confirm order', 500);
     }
   }
