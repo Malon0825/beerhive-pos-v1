@@ -35,80 +35,95 @@ export class KitchenStatus {
   }
 
   /**
-   * Mark order as preparing
+   * Move an order to its next status with one conditional update.
+   *
+   * Happy path: a single database call. Only if the update did not apply is
+   * the current status read, to tell why:
+   * - already at the target status (another device got there first): success,
+   *   the existing row is returned and its timestamps are not overwritten;
+   * - missing: 404;
+   * - any other status: 400, as before.
+   */
+  private static async transition(
+    kitchenOrderId: string,
+    fromStatus: KitchenOrderStatus,
+    toStatus: KitchenOrderStatus,
+    action: string,
+    options: { assignedTo?: string; preparationNotes?: string } = {}
+  ): Promise<any> {
+    try {
+      const updated = await KitchenOrderRepository.transitionStatus(
+        kitchenOrderId,
+        fromStatus,
+        toStatus,
+        options
+      );
+      if (updated) return updated;
+
+      const current = await KitchenOrderRepository.getRowById(kitchenOrderId);
+      if (!current) {
+        throw new AppError('Kitchen order not found', 404);
+      }
+      if (current.status === toStatus) {
+        return current;
+      }
+      throw new AppError(`Cannot ${action}. Current status is ${current.status}`, 400);
+    } catch (error) {
+      console.error(`Error trying to ${action}:`, error);
+      throw error instanceof AppError ? error : new AppError(`Failed to ${action}`, 500);
+    }
+  }
+
+  /**
+   * Mark order as preparing (from PENDING)
    */
   static async markPreparing(kitchenOrderId: string, userId?: string): Promise<any> {
-    try {
-      // Validate that current status is PENDING
-      const currentOrder = await KitchenOrderRepository.getById(kitchenOrderId);
-      
-      if (!currentOrder) {
-        throw new AppError('Kitchen order not found', 404);
-      }
-
-      if (currentOrder.status !== KitchenOrderStatus.PENDING) {
-        throw new AppError(
-          `Cannot start preparing. Current status is ${currentOrder.status}`,
-          400
-        );
-      }
-
-      return await KitchenOrderRepository.markPreparing(kitchenOrderId, userId);
-    } catch (error) {
-      console.error('Error marking as preparing:', error);
-      throw error instanceof AppError ? error : new AppError('Failed to mark as preparing', 500);
-    }
+    return this.transition(
+      kitchenOrderId,
+      KitchenOrderStatus.PENDING,
+      KitchenOrderStatus.PREPARING,
+      'start preparing',
+      { assignedTo: userId }
+    );
   }
 
   /**
-   * Mark order as ready
+   * Mark order as ready (from PREPARING)
    */
   static async markReady(kitchenOrderId: string, notes?: string): Promise<any> {
-    try {
-      // Validate that current status is PREPARING
-      const currentOrder = await KitchenOrderRepository.getById(kitchenOrderId);
-      
-      if (!currentOrder) {
-        throw new AppError('Kitchen order not found', 404);
-      }
-
-      if (currentOrder.status !== KitchenOrderStatus.PREPARING) {
-        throw new AppError(
-          `Cannot mark as ready. Current status is ${currentOrder.status}`,
-          400
-        );
-      }
-
-      return await KitchenOrderRepository.markReady(kitchenOrderId, notes);
-    } catch (error) {
-      console.error('Error marking as ready:', error);
-      throw error instanceof AppError ? error : new AppError('Failed to mark as ready', 500);
-    }
+    return this.transition(
+      kitchenOrderId,
+      KitchenOrderStatus.PREPARING,
+      KitchenOrderStatus.READY,
+      'mark as ready',
+      { preparationNotes: notes }
+    );
   }
 
   /**
-   * Mark order as served
+   * Mark order as served (from READY)
    */
   static async markServed(kitchenOrderId: string): Promise<any> {
+    return this.transition(
+      kitchenOrderId,
+      KitchenOrderStatus.READY,
+      KitchenOrderStatus.SERVED,
+      'mark as served'
+    );
+  }
+
+  /**
+   * Clear a station's board (see KitchenOrderRepository.clearBoard)
+   */
+  static async clearBoard(
+    destination: 'kitchen' | 'bartender',
+    ids: string[]
+  ): Promise<{ completedIds: string[]; removedIds: string[] }> {
     try {
-      // Validate that current status is READY
-      const currentOrder = await KitchenOrderRepository.getById(kitchenOrderId);
-      
-      if (!currentOrder) {
-        throw new AppError('Kitchen order not found', 404);
-      }
-
-      if (currentOrder.status !== KitchenOrderStatus.READY) {
-        throw new AppError(
-          `Cannot mark as served. Current status is ${currentOrder.status}`,
-          400
-        );
-      }
-
-      return await KitchenOrderRepository.markServed(kitchenOrderId);
+      return await KitchenOrderRepository.clearBoard(destination, ids);
     } catch (error) {
-      console.error('Error marking as served:', error);
-      throw error instanceof AppError ? error : new AppError('Failed to mark as served', 500);
+      console.error('Error clearing board:', error);
+      throw error instanceof AppError ? error : new AppError('Failed to clear board', 500);
     }
   }
 
