@@ -12,7 +12,9 @@ import { useOrderAcknowledgment } from '@/lib/hooks/useOrderAcknowledgment';
 import { useOrderAgeAlert } from '@/lib/hooks/useOrderAgeAlert';
 import { AudioEnablePrompt } from '@/components/station/AudioEnablePrompt';
 import { OrderAgeAlert } from '@/components/station/OrderAgeAlert';
-import { Clock, Volume2, VolumeX, Trash2, RefreshCw } from 'lucide-react';
+import { Clock, Volume2, VolumeX, Trash2, RefreshCw, Eraser } from 'lucide-react';
+import { useClearBoard } from '@/lib/hooks/useClearBoard';
+import { ConfirmDialog } from '@/views/shared/ui/confirm-dialog';
 
 /**
  * BartenderDisplay Component
@@ -94,6 +96,14 @@ export function BartenderDisplay() {
   }, [toast]);
 
   const scheduleOrdersRefresh = useCoalescedRefresh(fetchOrders);
+
+  // Clear All: clears the items visible when it was tapped, then refreshes
+  const handleBoardCleared = useCallback(async (clearedIds: string[]) => {
+    clearedIds.forEach((id) => removeOrder(id)); // stop re-alerts for cleared items
+    await fetchOrders();
+  }, [fetchOrders, removeOrder]);
+  const clearBoard = useClearBoard({ destination: 'bartender', onCleared: handleBoardCleared });
+  const requestClearAll = () => clearBoard.requestClearAll(orders.map((order) => order.id));
 
   /**
    * Handle status change for a bartender order
@@ -321,6 +331,17 @@ export function BartenderDisplay() {
       {/* Audio Enable Prompt (one-time setup) */}
       <AudioEnablePrompt />
 
+      <ConfirmDialog
+        open={clearBoard.isConfirmOpen}
+        onOpenChange={clearBoard.setConfirmOpen}
+        title="Clear the bar board?"
+        description={`This clears all ${clearBoard.confirmCount} item(s) on the board. Pending and in-progress items are marked as done; cancelled items are removed. Orders that arrive after you tap Clear All stay on the board.`}
+        confirmText="Clear All"
+        variant="destructive"
+        onConfirm={clearBoard.confirmClearAll}
+        loading={clearBoard.isClearing}
+      />
+
       {/* Age Alert Banner (warning/critical orders) */}
       <OrderAgeAlert ageStatus={ageStatus} stationName="Bartender" />
       {/* Header - Responsive Layout */}
@@ -356,6 +377,15 @@ export function BartenderDisplay() {
                 title="Clear all cancelled orders"
               >
                 <Trash2 className={`h-4 w-4 ${isClearingCancelled ? 'animate-pulse' : ''}`} />
+              </button>
+              <button
+                onClick={requestClearAll}
+                disabled={clearBoard.isClearing || orders.length === 0}
+                className="bg-gray-700 text-white px-2 py-2 rounded hover:bg-gray-800 transition disabled:opacity-50 flex items-center gap-1"
+                title="Clear all items from the board"
+              >
+                <Eraser className={`h-4 w-4 ${clearBoard.isClearing ? 'animate-pulse' : ''}`} />
+                <span className="text-sm whitespace-nowrap">Clear All</span>
               </button>
               <button
                 onClick={handleRefresh}
@@ -418,7 +448,7 @@ export function BartenderDisplay() {
           </div>
 
           {/* Action Buttons */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               onClick={toggleMute}
               className="bg-gray-200 text-gray-700 px-3 py-2 rounded hover:bg-gray-300 transition flex items-center gap-2"
@@ -441,6 +471,15 @@ export function BartenderDisplay() {
             >
               <Trash2 className={`h-4 lg:h-5 w-4 lg:w-5 ${isClearingCancelled ? 'animate-pulse' : ''}`} />
               <span className="text-sm lg:text-base">Clear Cancelled</span>
+            </button>
+            <button
+              onClick={requestClearAll}
+              disabled={clearBoard.isClearing || orders.length === 0}
+              className="bg-gray-700 text-white px-3 lg:px-4 py-2 rounded hover:bg-gray-800 transition disabled:opacity-50 flex items-center gap-2"
+              title="Clear all items from the board"
+            >
+              <Eraser className={`h-4 lg:h-5 w-4 lg:w-5 ${clearBoard.isClearing ? 'animate-pulse' : ''}`} />
+              <span className="text-sm lg:text-base">Clear All</span>
             </button>
             <button
               onClick={handleRefresh}

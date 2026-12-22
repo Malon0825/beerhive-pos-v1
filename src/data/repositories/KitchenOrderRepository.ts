@@ -259,6 +259,36 @@ export class KitchenOrderRepository {
   }
 
   /**
+   * Fields to write when a kitchen order moves to a status: the status, its
+   * timestamp, the assignee (preparing) and preparation notes if given.
+   */
+  private static buildStatusUpdate(
+    status: KitchenOrderStatus,
+    assignedTo?: string,
+    preparationNotes?: string
+  ): Record<string, any> {
+    const now = new Date().toISOString();
+    const updateData: Record<string, any> = { status, updated_at: now };
+
+    if (status === KitchenOrderStatus.PREPARING) {
+      updateData.started_at = now;
+      if (assignedTo) {
+        updateData.assigned_to = assignedTo;
+      }
+    } else if (status === KitchenOrderStatus.READY) {
+      updateData.ready_at = now;
+    } else if (status === KitchenOrderStatus.SERVED) {
+      updateData.served_at = now;
+    }
+
+    if (preparationNotes) {
+      updateData.preparation_notes = preparationNotes;
+    }
+
+    return updateData;
+  }
+
+  /**
    * Update kitchen order status
    * Uses admin client to bypass RLS policies
    */
@@ -268,26 +298,11 @@ export class KitchenOrderRepository {
     assignedTo?: string
   ): Promise<KitchenOrder> {
     try {
-      const updateData: any = {
-        status: statusUpdate.status,
-        updated_at: new Date().toISOString(),
-      };
-
-      // Set timestamps based on status
-      if (statusUpdate.status === KitchenOrderStatus.PREPARING) {
-        updateData.started_at = new Date().toISOString();
-        if (assignedTo) {
-          updateData.assigned_to = assignedTo;
-        }
-      } else if (statusUpdate.status === KitchenOrderStatus.READY) {
-        updateData.ready_at = new Date().toISOString();
-      } else if (statusUpdate.status === KitchenOrderStatus.SERVED) {
-        updateData.served_at = new Date().toISOString();
-      }
-
-      if (statusUpdate.preparation_notes) {
-        updateData.preparation_notes = statusUpdate.preparation_notes;
-      }
+      const updateData = this.buildStatusUpdate(
+        statusUpdate.status,
+        assignedTo,
+        statusUpdate.preparation_notes
+      );
 
       const { data, error } = await supabaseAdmin
         .from('kitchen_orders')
@@ -306,31 +321,85 @@ export class KitchenOrderRepository {
   }
 
   /**
-   * Mark kitchen order as preparing
+   * Move a kitchen order from one status to the next in one conditional
+   * update (only if it is still in `fromStatus`). Two staff tapping the same
+   * ticket cannot both apply the change, and no read is needed first.
+   *
+   * @returns The updated row, or null if the order was not in `fromStatus`
+   *          (someone else moved it, or it does not exist)
    */
-  static async markPreparing(id: string, assignedTo?: string): Promise<KitchenOrder> {
-    return this.updateStatus(
-      id,
-      { status: KitchenOrderStatus.PREPARING },
-      assignedTo
-    );
+  static async transitionStatus(
+    id: string,
+    fromStatus: KitchenOrderStatus,
+    toStatus: KitchenOrderStatus,
+    options: { assignedTo?: string; preparationNotes?: string } = {}
+  ): Promise<KitchenOrder | null> {
+    const { data, error } = await supabaseAdmin
+      .from('kitchen_orders')
+      .update(this.buildStatusUpdate(toStatus, options.assignedTo, options.preparationNotes))
+      .eq('id', id)
+      .eq('status', fromStatus)
+      .select()
+      .maybeSingle();
+
+    if (error) throw new AppError(error.message, 500);
+    return (data as KitchenOrder) || null;
   }
 
   /**
-   * Mark kitchen order as ready
+   * Get a kitchen order row without relations (cheap status lookup)
    */
-  static async markReady(id: string, notes?: string): Promise<KitchenOrder> {
-    return this.updateStatus(id, {
-      status: KitchenOrderStatus.READY,
-      preparation_notes: notes,
-    });
+  static async getRowById(id: string): Promise<KitchenOrder | null> {
+    const { data, error } = await supabaseAdmin
+      .from('kitchen_orders')
+      .select('*')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (error) throw new AppError(error.message, 500);
+    return (data as KitchenOrder) || null;
   }
 
   /**
-   * Mark kitchen order as served
+   * Clear a station's board: the given tickets that belong to the station
+   * (its own or 'both'). Pending/preparing tickets are marked served (kept for
+   * history, gone from every board); cancelled tickets are deleted, as
+   * "Clear Cancelled" does. Ready and served tickets are not touched, and
+   * tickets not in `ids` (e.g. new orders arriving meanwhile) are never touched.
+   *
+   * @returns IDs of the tickets that were completed and removed
    */
-  static async markServed(id: string): Promise<KitchenOrder> {
-    return this.updateStatus(id, { status: KitchenOrderStatus.SERVED });
+  static async clearBoard(
+    destination: 'kitchen' | 'bartender',
+    ids: string[]
+  ): Promise<{ completedIds: string[]; removedIds: string[] }> {
+    if (ids.length === 0) return { completedIds: [], removedIds: [] };
+
+    const destinations = [destination, 'both'];
+    const [completed, removed] = await Promise.all([
+      supabaseAdmin
+        .from('kitchen_orders')
+        .update(this.buildStatusUpdate(KitchenOrderStatus.SERVED))
+        .in('id', ids)
+        .in('destination', destinations)
+        .in('status', [KitchenOrderStatus.PENDING, KitchenOrderStatus.PREPARING])
+        .select('id'),
+      supabaseAdmin
+        .from('kitchen_orders')
+        .delete()
+        .in('id', ids)
+        .in('destination', destinations)
+        .eq('status', KitchenOrderStatus.CANCELLED)
+        .select('id'),
+    ]);
+
+    if (completed.error) throw new AppError(completed.error.message, 500);
+    if (removed.error) throw new AppError(removed.error.message, 500);
+
+    return {
+      completedIds: (completed.data || []).map((row: any) => row.id),
+      removedIds: (removed.data || []).map((row: any) => row.id),
+    };
   }
 
   /**

@@ -1,4 +1,4 @@
-import { RefreshCw, Volume2, VolumeX, Trash2 } from 'lucide-react';
+import { RefreshCw, Volume2, VolumeX, Trash2, Eraser } from 'lucide-react';
 
 interface KitchenHeaderProps {
   pendingCount: number;
@@ -6,8 +6,13 @@ interface KitchenHeaderProps {
   cancelledCount: number;
   onRefresh: () => void;
   onClearCancelled: () => void;
+  /** Clear every item on the board (asks for confirmation first) */
+  onClearAll?: () => void;
+  /** Number of items on the board; Clear All is disabled at 0 */
+  totalCount?: number;
   isRefreshing?: boolean;
   isClearingCancelled?: boolean;
+  isClearingAll?: boolean;
   isMuted?: boolean;
   onToggleMute?: () => void;
 }
@@ -24,6 +29,9 @@ interface KitchenHeaderProps {
  * @param onClearCancelled - Callback when clear cancelled button is clicked
  * @param isRefreshing - Whether data is currently refreshing
  * @param isClearingCancelled - Whether cancelled orders are being cleared
+ * @param onClearAll - Callback when Clear All is clicked
+ * @param totalCount - Number of items on the board
+ * @param isClearingAll - Whether the board is being cleared
  * @param isMuted - Whether notifications are muted
  * @param onToggleMute - Callback when mute button is clicked
  */
@@ -33,8 +41,11 @@ export function KitchenHeader({
   cancelledCount,
   onRefresh,
   onClearCancelled,
+  onClearAll,
+  totalCount = 0,
   isRefreshing = false,
   isClearingCancelled = false,
+  isClearingAll = false,
   isMuted = false,
   onToggleMute,
 }: KitchenHeaderProps) {
@@ -75,6 +86,17 @@ export function KitchenHeader({
             >
               <Trash2 className={`h-4 w-4 ${isClearingCancelled ? 'animate-pulse' : ''}`} />
             </button>
+            {onClearAll && (
+              <button
+                onClick={onClearAll}
+                disabled={isClearingAll || totalCount === 0}
+                className="bg-gray-700 text-white px-2 py-2 rounded hover:bg-gray-800 transition disabled:opacity-50 flex items-center gap-1"
+                title="Clear all items from the board"
+              >
+                <Eraser className={`h-4 w-4 ${isClearingAll ? 'animate-pulse' : ''}`} />
+                <span className="text-sm whitespace-nowrap">Clear All</span>
+              </button>
+            )}
             <button
               onClick={onRefresh}
               disabled={isRefreshing}
@@ -136,7 +158,7 @@ export function KitchenHeader({
         </div>
 
         {/* Action Buttons */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           {onToggleMute && (
             <button
               onClick={onToggleMute}
@@ -162,6 +184,17 @@ export function KitchenHeader({
             <Trash2 className={`h-4 lg:h-5 w-4 lg:w-5 ${isClearingCancelled ? 'animate-pulse' : ''}`} />
             <span className="text-sm lg:text-base">Clear Cancelled</span>
           </button>
+          {onClearAll && (
+            <button
+              onClick={onClearAll}
+              disabled={isClearingAll || totalCount === 0}
+              className="bg-gray-700 text-white px-3 lg:px-4 py-2 rounded hover:bg-gray-800 transition disabled:opacity-50 flex items-center gap-2"
+              title="Clear all items from the board"
+            >
+              <Eraser className={`h-4 lg:h-5 w-4 lg:w-5 ${isClearingAll ? 'animate-pulse' : ''}`} />
+              <span className="text-sm lg:text-base">Clear All</span>
+            </button>
+          )}
           <button
             onClick={onRefresh}
             disabled={isRefreshing}

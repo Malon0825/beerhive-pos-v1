@@ -12,6 +12,8 @@ import { useCoalescedRefresh } from '@/lib/hooks/useCoalescedRefresh';
 import { useStationNotification } from '@/lib/hooks/useStationNotification';
 import { useOrderAcknowledgment } from '@/lib/hooks/useOrderAcknowledgment';
 import { useOrderAgeAlert } from '@/lib/hooks/useOrderAgeAlert';
+import { useClearBoard } from '@/lib/hooks/useClearBoard';
+import { ConfirmDialog } from '@/views/shared/ui/confirm-dialog';
 import { AudioEnablePrompt } from '@/components/station/AudioEnablePrompt';
 import { OrderAgeAlert } from '@/components/station/OrderAgeAlert';
 import { Clock } from 'lucide-react';
@@ -96,6 +98,13 @@ export function KitchenDisplay() {
   }, [toast]);
 
   const scheduleOrdersRefresh = useCoalescedRefresh(fetchOrders);
+
+  // Clear All: clears the items visible when it was tapped, then refreshes
+  const handleBoardCleared = useCallback(async (clearedIds: string[]) => {
+    clearedIds.forEach((id) => removeOrder(id)); // stop re-alerts for cleared items
+    await fetchOrders();
+  }, [fetchOrders, removeOrder]);
+  const clearBoard = useClearBoard({ destination: 'kitchen', onCleared: handleBoardCleared });
 
   /**
    * Handle status change for a kitchen order
@@ -338,10 +347,24 @@ export function KitchenDisplay() {
         cancelledCount={orderCounts.cancelled}
         onRefresh={handleRefresh}
         onClearCancelled={handleClearCancelled}
+        onClearAll={() => clearBoard.requestClearAll(orders.map((order) => order.id))}
+        totalCount={orders.length}
         isRefreshing={isRefreshing}
         isClearingCancelled={isClearingCancelled}
+        isClearingAll={clearBoard.isClearing}
         isMuted={isMuted}
         onToggleMute={toggleMute}
+      />
+
+      <ConfirmDialog
+        open={clearBoard.isConfirmOpen}
+        onOpenChange={clearBoard.setConfirmOpen}
+        title="Clear the kitchen board?"
+        description={`This clears all ${clearBoard.confirmCount} item(s) on the board. Pending and in-progress items are marked as done; cancelled items are removed. Orders that arrive after you tap Clear All stay on the board.`}
+        confirmText="Clear All"
+        variant="destructive"
+        onConfirm={clearBoard.confirmClearAll}
+        loading={clearBoard.isClearing}
       />
 
       {/* Filter Tabs */}
