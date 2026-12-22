@@ -1,31 +1,73 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { ROUTE_ACCESS_RULES, getDefaultRouteForRole } from '@/lib/utils/roleBasedAccess';
+import { SESSION_COOKIE, verifySessionToken, type StaffSession } from '@/lib/auth/sessionToken';
+import { canCallApi, isApiPath, isPublicApi, normalizePath } from '@/lib/auth/apiAccess';
+import { SESSION_REQUIRED_HEADER } from '@/lib/auth/sessionHeader';
 
 /**
  * Public routes that don't require authentication
  */
-const publicRoutes = ['/login', '/api/auth/login'];
+const publicRoutes = ['/login'];
 
 /**
- * API routes that should bypass route access checks
+ * Check the signed staff session on an API request before its handler runs.
+ * The check is local (no database call), so it adds no waiting.
  */
-const apiRoutes = ['/api'];
+async function guardApi(request: NextRequest, path: string): Promise<NextResponse> {
+  // Only this middleware may say who the user is; drop whatever the caller sent.
+  const headers = new Headers(request.headers);
+  headers.delete('x-user-id');
+
+  if (isPublicApi(path)) {
+    return NextResponse.next({ request: { headers } });
+  }
+
+  let session: StaffSession | null;
+  try {
+    session = await verifySessionToken(request.cookies.get(SESSION_COOKIE)?.value);
+  } catch (error) {
+    // No signing secret on the server: refuse rather than run unprotected.
+    console.error('Middleware: cannot verify sessions:', error);
+    return NextResponse.json(
+      { success: false, error: 'Server login check is not configured', code: 'AUTH_NOT_CONFIGURED' },
+      { status: 503 }
+    );
+  }
+
+  if (!session) {
+    return NextResponse.json(
+      { success: false, error: 'Please sign in again', code: 'AUTH_REQUIRED' },
+      { status: 401, headers: { [SESSION_REQUIRED_HEADER]: '1' } }
+    );
+  }
+
+  if (!canCallApi(path, request.method, session.roles)) {
+    return NextResponse.json(
+      { success: false, error: 'You do not have permission to do this', code: 'FORBIDDEN' },
+      { status: 403 }
+    );
+  }
+
+  headers.set('x-user-id', session.userId);
+  return NextResponse.next({ request: { headers } });
+}
 
 /**
  * Middleware for authentication and route protection
  * Checks if user is authenticated and has permission to access the requested route
  */
-export function middleware(request: NextRequest) {
+export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
+
+  // API routes use the signed staff session
+  const path = normalizePath(pathname);
+  if (isApiPath(path)) {
+    return guardApi(request, path);
+  }
 
   // Allow public routes
   if (publicRoutes.some(route => pathname.startsWith(route))) {
-    return NextResponse.next();
-  }
-
-  // Allow API routes (they have their own auth)
-  if (apiRoutes.some(route => pathname.startsWith(route))) {
     return NextResponse.next();
   }
 

@@ -5,6 +5,10 @@ import { AuthService, AuthUser } from '@/core/services/auth/AuthService';
 import { SessionService } from '@/core/services/auth/SessionService';
 import { useRouter } from 'next/navigation';
 import { getDefaultRouteForRole } from '@/lib/utils/roleBasedAccess';
+import { installApiSessionRecovery } from '@/lib/auth/apiSessionRecovery';
+
+// At import time, because child screens fetch before this provider's effects run
+installApiSessionRecovery();
 
 interface AuthContextType {
   user: AuthUser | null;
